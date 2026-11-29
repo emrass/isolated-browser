@@ -1,0 +1,9 @@
+# Clients must use exactly this playwright version: Playwright refuses to connect
+# when client and server versions differ. The image is also tagged with it
+# (playwright-<major>.<minor>).
+#
+# camoufox pins the matching Camoufox browser release itself (browser-pin.json in
+# the package), so bumping camoufox also moves the browser. Bump both together
+# and test; camoufox 0.5.9 requires playwright < 1.63.
+camoufox==0.5.9
+playwright==1.62.0

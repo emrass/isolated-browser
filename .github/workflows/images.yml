@@ -1,0 +1,85 @@
+# Builds the images and pushes them to GHCR.
+#   - on every push to main that touches an image
+#   - weekly, so base-image and OS security fixes arrive without code changes
+#   - on demand (Actions tab → Run workflow)
+#   - on pull requests: build only, no push
+# Tags: latest, sha-<commit>; the browser image also playwright-<major>.<minor>.
+name: images
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "browser/**"
+      - "egress/**"
+      - ".github/workflows/images.yml"
+  pull_request:
+    paths:
+      - "browser/**"
+      - "egress/**"
+      - ".github/workflows/images.yml"
+  schedule:
+    - cron: "0 20 * * 6"   # Saturday 20:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - context: browser
+            image: isolated-browser
+          - context: egress
+            image: isolated-browser-egress
+    steps:
+      - uses: actions/checkout@v7
+
+      # The browser image is ~5 GB unpacked; make room on the runner.
+      - name: Free disk space
+        if: matrix.context == 'browser'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      # Browser only: an extra tag line for metadata-action naming the Playwright
+      # version clients must match. Empty for other images.
+      - name: Playwright tag
+        id: pw
+        run: |
+          if [ "${{ matrix.context }}" = browser ]; then
+            version=$(sed -nE 's/^playwright==([0-9]+\.[0-9]+).*/\1/p' browser/requirements.txt)
+            test -n "$version"
+            echo "line=type=raw,value=playwright-$version,enable={{is_default_branch}}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=short,prefix=sha-,enable={{is_default_branch}}
+            ${{ steps.pw.outputs.line }}
+            type=ref,event=pr
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          platforms: linux/amd64
+          pull: true
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

@@ -1,0 +1,6 @@
+# Domains the browser may reach when EGRESS_MODE=enforce. Mount your own list
+# over this file. A leading dot also allows every subdomain (".example.com").
+# Keep entries non-overlapping; squid warns about subdomains of listed domains.
+#
+# Tip: run in observe mode first and collect the domains your sites need,
+# including their CDNs and bot-check scripts, from the container logs.

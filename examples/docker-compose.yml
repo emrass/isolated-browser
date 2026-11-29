@@ -1,0 +1,88 @@
+# Example deployment: browser + egress proxy + noVNC relay.
+# Your automation client joins `browser_internal` and connects to
+#   ws://browser:3000/${BROWSER_WS_PATH}   (Playwright firefox.connect)
+#
+# Required in .env: BROWSER_WS_PATH, VNC_PASSWORD (VNC uses the first 8 characters).
+# Optional: BROWSER_RUNTIME=runsc to run the browser under gVisor (recommended,
+# needs gVisor installed and registered with Docker).
+
+services:
+  egress:
+    image: ghcr.io/emrass/isolated-browser-egress:latest
+    restart: unless-stopped
+    environment:
+      - EGRESS_MODE=observe          # switch to enforce once your allowlist is complete
+    # volumes:
+    #   - ./allowed_domains.txt:/etc/squid/allowed_domains.txt:ro
+    tmpfs:
+      - /var/log/squid:size=64m,mode=1777
+    networks:
+      browser_internal:
+        # Fixed address: under gVisor the browser cannot use Docker's embedded
+        # DNS, so it finds the proxy through /etc/hosts (extra_hosts below).
+        ipv4_address: 10.250.0.10
+      egress: {}
+
+  browser:
+    image: ghcr.io/emrass/isolated-browser:latest   # or pin playwright-<x.y> / sha-<commit>
+    restart: unless-stopped
+    runtime: ${BROWSER_RUNTIME:-runc}
+    depends_on:
+      - egress
+    extra_hosts:
+      - "egress:10.250.0.10"
+    environment:
+      - CAMOUFOX_WS_PATH=${BROWSER_WS_PATH:?set in .env}
+      - VNC_PASSWORD=${VNC_PASSWORD:?set in .env}
+      - EGRESS_PROXY=http://egress:3128
+      - BROWSER_LOCALE=en-US
+      - TZ=UTC
+    volumes:
+      - browser_state:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g,mode=1777
+    shm_size: 1g
+    mem_limit: 3g
+    pids_limit: 1024
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - browser_internal
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 3000), 2)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+
+  # noVNC page: http://127.0.0.1:6080/vnc.html (put it behind your reverse proxy
+  # and access control instead of publishing it if the host is shared).
+  vnc:
+    image: ghcr.io/emrass/isolated-browser:latest
+    restart: unless-stopped
+    depends_on:
+      - browser
+    command: ["websockify", "--web", "/usr/share/novnc", "6080", "browser:5900"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:6080:6080"
+    networks:
+      - browser_internal
+      - vnc_access
+
+volumes:
+  browser_state:
+
+networks:
+  browser_internal:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.250.0.0/24
+  egress: {}
+  vnc_access: {}
